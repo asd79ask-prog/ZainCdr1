@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>تحليل سجلات زين</title>
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+<style>
+body{font-family:Tahoma,Arial,sans-serif;background:#f2f4f7;margin:0;padding:20px;color:#111827}
+h1,h2,h3{margin:0 0 12px}
+.card{background:#fff;padding:18px;margin:0 0 18px;border-radius:14px;box-shadow:0 2px 10px rgba(0,0,0,.08)}
+.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+button,input[type=file]{padding:10px 12px;border-radius:10px;border:1px solid #d1d5db}
+button{background:#2563eb;color:#fff;border:none;cursor:pointer}
+button:hover{background:#1d4ed8}
+.small{font-size:13px;color:#64748b}
+.error{color:#991b1b;background:#fef2f2;border:1px solid #fecaca;padding:10px;border-radius:10px;display:none;white-space:pre-wrap}
+.success{color:#065f46;background:#ecfdf5;border:1px solid #a7f3d0;padding:10px;border-radius:10px;display:none;white-space:pre-wrap}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px}
+.stat{background:#f8fafc;border:1px solid #e5e7eb;border-radius:12px;padding:14px}
+.stat .label{font-size:13px;color:#64748b}
+.stat .value{font-size:24px;font-weight:bold;margin-top:6px}
+table{width:100%;border-collapse:collapse}
+th,td{border:1px solid #e5e7eb;padding:8px;text-align:center;font-size:14px}
+th{background:#f8fafc}
+.wrap{overflow:auto}
+</style>
+</head>
+<body>
+<h1>تحليل سجلات مكالمات زين</h1>
+
+<div class="card">
+  <h3>رفع الملفات</h3>
+  <div class="row">
+    <label>ملف سجل المكالمات <input type="file" id="cdrFile" accept=".xlsx,.xls,.csv"></label>
+    <label>ملف IMEI <input type="file" id="imeiFile" accept=".xlsx,.xls,.csv"></label>
+    <button id="analyzeBtn">تحليل البيانات</button>
+  </div>
+  <div class="small">هذه النسخة تتعرّف تلقائياً على صف العناوين حتى لو كانت هناك معلومات شركة في الصفوف العليا.</div>
+  <div id="success" class="success"></div>
+  <div id="error" class="error"></div>
+</div>
+
+<div class="card">
+  <h2>ملخص الاستخدام</h2>
+  <div class="grid" id="stats"></div>
+</div>
+
+<div class="card">
+  <h2>أكثر الأرقام اتصالاً</h2>
+  <div class="wrap">
+    <table id="topNumbers"><thead><tr><th>#</th><th>الرقم</th><th>عدد السجلات</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>أكثر المواقع استخداماً</h2>
+  <div class="wrap">
+    <table id="topSites"><thead><tr><th>#</th><th>الموقع</th><th>عدد السجلات</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>IMEI المستخدمة</h2>
+  <div class="wrap">
+    <table id="imeiTable"><thead><tr><th>#</th><th>IMEI</th><th>الأرقام</th><th>عدد السجلات</th></tr></thead><tbody></tbody></table>
+  </div>
+</div>
+
+<script>
+let cdrData = [];
+let imeiData = [];
+
+const cdrExpected = ['DATE','CALL_TYPE','DURATION','CALLING_NUMBER','CALLED_NUMBER','CALL_LOCATION','SITE_ID','SPLIT'];
+const imeiExpected = ['DATE','CALLING_NUMBER','CALLED_NUMBER','CALLING_IMEI','CALLED_IMEI'];
+
+function showError(msg){ const el=document.getElementById('error'); el.style.display='block'; el.textContent=msg; }
+function clearError(){ const el=document.getElementById('error'); el.style.display='none'; el.textContent=''; }
+function showSuccess(msg){ const el=document.getElementById('success'); el.style.display='block'; el.textContent=msg; }
+function clearSuccess(){ const el=document.getElementById('success'); el.style.display='none'; el.textContent=''; }
+
+function normalizeHeader(v){
+  return String(v ?? '').trim().replace(/\s+/g,'_').toUpperCase();
+}
+
+function displayPhone(v){
+  let s = String(v ?? '').trim();
+  s = s.replace(/[^\d]/g,'');
+  if (s.startsWith('964') && s.length>10) s = s.slice(3);
+  return s;
+}
+
+function findHeaderRow(rows, expected){
+  for(let i=0;i<Math.min(rows.length, 20);i++){
+    const norm = (rows[i] || []).map(normalizeHeader);
+    const score = expected.filter(x => norm.includes(x)).length;
+    if(score >= Math.max(3, Math.floor(expected.length/2))) return i;
+  }
+  return -1;
+}
+
+function parseSheet(sheet, expected){
+  const rows = XLSX.utils.sheet_to_json(sheet, {header:1, defval:''});
+  const idx = findHeaderRow(rows, expected);
+  if(idx === -1) throw new Error('تعذر العثور على صف العناوين تلقائياً.');
+  const headers = rows[idx].map(normalizeHeader);
+  const data = rows.slice(idx+1).filter(r => r.some(v => String(v ?? '').trim() !== ''));
+  return data.map(r => {
+    const obj = {};
+    headers.forEach((h, i) => obj[h] = r[i] ?? '');
+    return obj;
+  });
+}
+
+async function readWorkbook(file, expected){
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, {type:'array'});
+  const sheet = wb.Sheets[wb.SheetNames[0]];
+  return parseSheet(sheet, expected);
+}
+
+function fillStats(stats){
+  const box = document.getElementById('stats');
+  const items = [
+    ['المكالمات', stats.calls],
+    ['الرسائل', stats.sms],
+    ['الإنترنت', stats.data],
+    ['عدد السجلات', stats.total],
+    ['عدد IMEI', stats.imeiCount]
+  ];
+  box.innerHTML = items.map(([a,b])=>`<div class="stat"><div class="label">${a}</div><div class="value">${b}</div></div>`).join('');
+}
+
+function fillSimpleTable(id, arr){
+  const tbody = document.querySelector(`#${id} tbody`);
+  tbody.innerHTML = '';
+  arr.forEach((row, idx) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = row.map((v, i) => `<td>${i===0 ? idx+1 : v}</td>`).join('');
+    tbody.appendChild(tr);
+  });
+}
+
+document.getElementById('analyzeBtn').addEventListener('click', async () => {
+  clearError(); clearSuccess();
+  try{
+    const cdrFile = document.getElementById('cdrFile').files[0];
+    const imeiFile = document.getElementById('imeiFile').files[0];
+    if(!cdrFile || !imeiFile) throw new Error('اختر ملف سجل المكالمات وملف IMEI أولاً.');
+
+    cdrData = await readWorkbook(cdrFile, cdrExpected);
+    imeiData = await readWorkbook(imeiFile, imeiExpected);
+
+    let calls=0, sms=0, data=0;
+    const numbers = new Map();
+    const sites = new Map();
+    const imeis = new Map();
+
+    for(const r of cdrData){
+      const type = String(r.CALL_TYPE ?? '').trim();
+      if(type === '001' || type === '002') calls++;
+      else if(type === '030' || type === '031') sms++;
+      else if(type === '050') data++;
+
+      // choose counterpart by split
+      const split = String(r.SPLIT ?? '').trim();
+      let num = '';
+      if(split === '1' || split === '4') num = displayPhone(r.CALLED_NUMBER);
+      else if(split === '2' || split === '3') num = displayPhone(r.CALLING_NUMBER);
+      else num = displayPhone(r.CALLED_NUMBER || r.CALLING_NUMBER);
+
+      if(num && num !== '0' && num.toLowerCase() !== 'internet'){
+        numbers.set(num, (numbers.get(num)||0) + 1);
+      }
+
+      const site = String(r.CALL_LOCATION ?? '').trim();
+      if(site) sites.set(site, (sites.get(site)||0) + 1);
+    }
+
+    for(const r of imeiData){
+      const cImei = String(r.CALLING_IMEI ?? '').trim();
+      const dImei = String(r.CALLED_IMEI ?? '').trim();
+
+      if(cImei && cImei !== '0'){
+        const k = cImei;
+        if(!imeis.has(k)) imeis.set(k, {numbers:new Set(), count:0});
+        const rec = imeis.get(k);
+        rec.count++;
+        const n = displayPhone(r.CALLING_NUMBER);
+        if(n) rec.numbers.add(n);
+      }
+      if(dImei && dImei !== '0'){
+        const k = dImei;
+        if(!imeis.has(k)) imeis.set(k, {numbers:new Set(), count:0});
+        const rec = imeis.get(k);
+        rec.count++;
+        const n = displayPhone(r.CALLED_NUMBER);
+        if(n && n !== '0') rec.numbers.add(n);
+      }
+    }
+
+    fillStats({calls, sms, data, total:cdrData.length, imeiCount:imeis.size});
+
+    const topNumbers = [...numbers.entries()].sort((a,b)=>b[1]-a[1]).slice(0,20).map(([n,c])=>['', n, c]);
+    const topSites = [...sites.entries()].sort((a,b)=>b[1]-a[1]).slice(0,20).map(([s,c])=>['', s, c]);
+    const imeiRows = [...imeis.entries()].sort((a,b)=>b[1].count-a[1].count).slice(0,20).map(([imei,obj])=>['', imei, [...obj.numbers].join(' | '), obj.count]);
+
+    fillSimpleTable('topNumbers', topNumbers);
+    fillSimpleTable('topSites', topSites);
+    fillSimpleTable('imeiTable', imeiRows);
+
+    showSuccess(`تمت قراءة البيانات بنجاح.
+سجل المكالمات: ${cdrData.length} صف
+سجل IMEI: ${imeiData.length} صف
+تم تجاوز الصفوف العليا الخاصة بمعلومات الشركة تلقائياً.`);
+  }catch(err){
+    console.error(err);
+    showError('حدث خطأ أثناء التحليل:\n' + (err.message || err));
+  }
+});
+</script>
+</body>
+</html>
